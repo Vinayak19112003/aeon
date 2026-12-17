@@ -24,6 +24,22 @@ def multivariate_mean_shift():
     return np.vstack((x, x.max() - x)).T
 
 
+@pytest.fixture
+def multivariate_mean_shift_long():
+    """Generate a longer multivariate series with clear mean shifts."""
+    rng = np.random.RandomState(0)
+    return np.vstack(
+        [
+            np.concatenate(
+                [rng.randn(50), rng.randn(50) + 5, rng.randn(50), rng.randn(50) + 5]
+            ),
+            np.concatenate(
+                [rng.randn(50) + 3, rng.randn(50), rng.randn(50) + 3, rng.randn(50)]
+            ),
+        ]
+    ).T
+
+
 def test_GGS_find_change_points(univariate_mean_shift):
     """Test the _GGS core estimator."""
     ggs = _GGS(k_max=10, lamb=1.0)
@@ -60,41 +76,55 @@ def test_ggs_fit_is_empty():
 
 
 def test_GreedyGaussianSegmenter_predict_does_not_change_state(
-    multivariate_mean_shift,
+    multivariate_mean_shift_long,
 ):
     """Test predict does not mutate the inner _GGS object.
 
     Regression test for #3823: predict-type methods must not change the
-    estimator's attributes.
+    estimator's attributes, including a supplied RandomState.
     """
     ggs = GreedyGaussianSegmenter(
-        k_max=3, lamb=0.5, max_shuffles=5, random_state=1
-    ).fit(multivariate_mean_shift)
+        k_max=3, lamb=0.5, max_shuffles=5, random_state=np.random.RandomState(1)
+    ).fit(multivariate_mean_shift_long, axis=0)
 
     state_before = deepcopy(ggs.__dict__)
-    labels_first = ggs.predict(multivariate_mean_shift)
-    labels_second = ggs.predict(multivariate_mean_shift)
+    random_state_before = ggs.random_state.get_state()
+    labels_first = ggs.predict(multivariate_mean_shift_long, axis=0)
+    labels_second = ggs.predict(multivariate_mean_shift_long, axis=0)
 
-    assert deep_equals(state_before, ggs.__dict__)
-    assert not hasattr(ggs, "ggs")
+    # deep_equals cannot compare RandomState objects, so check it separately:
+    # predict must not advance the supplied generator
+    assert deep_equals(
+        {k: v for k, v in state_before.items() if k != "random_state"},
+        {k: v for k, v in ggs.__dict__.items() if k != "random_state"},
+    )
+    random_state_after = ggs.random_state.get_state()
+    assert random_state_after[0] == random_state_before[0]
+    assert np.array_equal(random_state_after[1], random_state_before[1])
+    assert random_state_after[2:] == random_state_before[2:]
     # repeated calls give the same segmentation
     assert np.array_equal(labels_first, labels_second)
 
 
 def test_GreedyGaussianSegmenter_set_params_reaches_algorithm(
-    multivariate_mean_shift,
+    multivariate_mean_shift_long,
 ):
     """Test set_params updates the parameters used for segmentation.
 
     Regression test for #3823: the _GGS work object was built in __init__,
     so set_params never reached the algorithm actually used.
     """
+    k_max = 5
     ggs = GreedyGaussianSegmenter(
-        k_max=5, lamb=0.5, max_shuffles=5, random_state=1
-    ).fit(multivariate_mean_shift)
-    ggs.set_params(k_max=1)
+        k_max=k_max, lamb=0.5, max_shuffles=5, random_state=1
+    ).fit(multivariate_mean_shift_long, axis=0)
+    labels_before = ggs.predict(multivariate_mean_shift_long, axis=0)
 
-    assert ggs._get_ggs().k_max == 1
-    labels = ggs.predict(multivariate_mean_shift)
-    # at most k_max change points -> at most k_max + 1 segments
-    assert len(np.unique(labels)) <= 2
+    k_max = 1
+    ggs.set_params(k_max=k_max)
+    labels_after = ggs.predict(multivariate_mean_shift_long, axis=0)
+
+    # fewer change points allowed -> strictly fewer segments, and at most
+    # k_max change points means at most k_max + 1 segments
+    assert len(np.unique(labels_after)) < len(np.unique(labels_before))
+    assert len(np.unique(labels_after)) <= k_max + 1

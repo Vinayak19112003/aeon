@@ -446,7 +446,7 @@ class GreedyGaussianSegmenter(BaseSegmenter):
         lamb: float = 1.0,
         max_shuffles: int = 250,
         verbose: bool = False,
-        random_state: int | None = None,
+        random_state: int | np.random.RandomState | None = None,
     ):
         self.k_max = k_max
         self.lamb = lamb
@@ -459,14 +459,20 @@ class GreedyGaussianSegmenter(BaseSegmenter):
         """Build the _GGS work object from the current parameters.
 
         The work object is built fresh for each call so that ``predict`` never
-        mutates estimator state and ``set_params`` always takes effect.
+        mutates estimator state and ``set_params`` always takes effect. A
+        supplied ``RandomState`` is copied so that prediction does not
+        advance the caller's generator.
         """
+        random_state = self.random_state
+        if isinstance(random_state, np.random.RandomState):
+            random_state = np.random.RandomState()
+            random_state.set_state(self.random_state.get_state())
         return _GGS(
             k_max=self.k_max,
             lamb=self.lamb,
             max_shuffles=self.max_shuffles,
             verbose=self.verbose,
-            random_state=self.random_state,
+            random_state=random_state,
         )
 
     def _predict(self, X):
